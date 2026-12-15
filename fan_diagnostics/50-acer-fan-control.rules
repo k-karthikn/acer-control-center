@@ -1,0 +1,11 @@
+// Allow only the active local account to run the root-owned fan helper.
+// The helper validates status, max, auto, and timed 70-100% manual levels.
+polkit.addRule(function(action, subject) {
+    if (action.id === "org.freedesktop.policykit.exec" &&
+        action.lookup("program") === "/usr/local/libexec/acer-fan-control" &&
+        action.lookup("user") === "root" &&
+        subject.user === "karthi" &&
+        subject.local && subject.active) {
+        return polkit.Result.YES;
+    }
+});

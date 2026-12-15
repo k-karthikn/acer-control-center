@@ -1,0 +1,143 @@
+#!/usr/bin/bash
+set -euo pipefail
+
+# Root-owned helper for the Acer Aspire Lite AL15-52 fan.
+# Uses WMI read 0x63, fan value 0x68, and automatic mode 0x69.
+# Manual levels are restricted and expire unless a GUI renews them.
+
+usage() {
+    printf 'Usage: acer-fan-control {status|max|auto|set 70..100}\n' >&2
+    exit 2
+}
+
+(( $# >= 1 && $# <= 2 )) || usage
+action=$1
+case "$action" in
+    status|max|auto) (( $# == 1 )) || usage ;;
+    set)
+        (( $# == 2 )) || usage
+        [[ $2 =~ ^(70|75|80|85|90|95|100)$ ]] || usage
+        ;;
+    watchdog)
+        (( $# == 2 )) || usage
+        [[ $2 =~ ^[0-9a-f]{32}$ ]] || usage
+        ;;
+    *) usage ;;
+esac
+
+[[ $(< /sys/class/dmi/id/product_name) == 'Aspire Lite AL15-52' ]] || {
+    printf 'Unsupported laptop model\n' >&2
+    exit 1
+}
+(( EUID == 0 )) || {
+    printf 'This helper must run as root through pkexec\n' >&2
+    exit 1
+}
+
+# Serialize access to /proc/acpi/call with the keyboard-light helper.
+exec 9>/run/lock/acer-kbd-control.lock
+/usr/bin/flock -x 9
+[[ -e /proc/acpi/call ]] || /usr/bin/modprobe acpi_call
+state_dir=/run/acer-fan-control
+token_file=$state_dir/token
+
+call_wmbb() {
+    local command=$1 argument=$2 response
+    printf '%s\n' "\\_SB_.WMI_.WMBB 0 $command $argument" > /proc/acpi/call
+    response=$(/usr/bin/tr -d '\000' < /proc/acpi/call)
+    printf '%s\n' "$response"
+}
+
+read_status() {
+    local response value temperature level
+    response=$(call_wmbb 0x63 0)
+    [[ $response =~ ^0x[0-9a-fA-F]+$ ]] || {
+        printf 'Invalid fan response: %s\n' "$response" >&2
+        return 1
+    }
+    value=$((response))
+    temperature=$(((value >> 16) & 255))
+    level=$(((value & 255) * 100 / 255))
+    printf 'Fan 1: %d%% reported level, %d°C (raw %s)\n' \
+        "$level" "$temperature" "$response"
+}
+
+restore_auto() {
+    local response
+    response=$(call_wmbb 0x69 0x0F)
+    [[ $response == 0x69 ]] || {
+        printf 'Automatic-mode command returned %s\n' "$response" >&2
+        return 1
+    }
+    /usr/bin/rm -f -- "$token_file"
+    printf 'Automatic fan mode restored.\n'
+}
+
+case "$action" in
+    status)
+        read_status
+        ;;
+    max)
+        response=$(call_wmbb 0x68 0xFFFFFFFF)
+        [[ $response == 0x68 ]] || {
+            printf 'Maximum-level command returned %s\n' "$response" >&2
+            exit 1
+        }
+        /usr/bin/rm -f -- "$token_file"
+        printf 'Maximum fan level selected. Run fan_control.sh auto to restore automatic control.\n'
+        /usr/bin/sleep 1
+        read_status
+        ;;
+    auto)
+        restore_auto
+        ;;
+    set)
+        percent=$2
+        # At high firmware-reported temperature, leave fan policy to the EC.
+        info=$(call_wmbb 0x63 0)
+        [[ $info =~ ^0x[0-9a-fA-F]+$ ]] || {
+            printf 'Invalid fan response: %s\n' "$info" >&2
+            exit 1
+        }
+        temp=$(( (info >> 16) & 255 ))
+        if (( temp >= 75 && percent < 100 )); then
+            restore_auto
+            printf 'Fan temperature is %d°C; automatic mode selected instead.\n' "$temp" >&2
+            exit 1
+        fi
+
+        raw=$(( (percent * 255 + 50) / 100 ))
+        printf -v raw_hex '%02X' "$raw"
+        packed="0x${raw_hex}${raw_hex}${raw_hex}${raw_hex}"
+        /usr/bin/install -d -o root -g root -m 0700 "$state_dir"
+        token=$(/usr/bin/od -An -N16 -tx1 /dev/urandom | /usr/bin/tr -d ' \n')
+        previous_token=''
+        if [[ -r $token_file ]]; then previous_token=$(< "$token_file"); fi
+        printf '%s\n' "$token" > "$token_file"
+        # Schedule the independent return to auto before setting a manual level.
+        if ! /usr/bin/systemd-run --quiet --collect \
+            --unit="acer-fan-auto-restore-$token" --on-active=45s \
+            /usr/local/libexec/acer-fan-control watchdog "$token"; then
+            if [[ -n $previous_token ]]; then
+                printf '%s\n' "$previous_token" > "$token_file"
+            else
+                /usr/bin/rm -f -- "$token_file"
+            fi
+            printf 'Could not schedule automatic fan restore\n' >&2
+            exit 1
+        fi
+        response=$(call_wmbb 0x68 "$packed")
+        [[ $response == 0x68 ]] || {
+            restore_auto || true
+            printf 'Manual-level command returned %s\n' "$response" >&2
+            exit 1
+        }
+        printf 'Manual fan level %d%% selected; returns to auto unless renewed.\n' "$percent"
+        read_status
+        ;;
+    watchdog)
+        if [[ -r $token_file && $(< "$token_file") == "$2" ]]; then
+            restore_auto
+        fi
+        ;;
+esac

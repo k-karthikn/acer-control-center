@@ -67,6 +67,6 @@ For Hyprland, bind your preferred shortcuts to this script with `up`, `down`, `o
 | `status`, `up`, `down` through the installed user script | Returned `0/5` → `1/5` → `0/5` without a password prompt. |
 | Module absent before a command | Helper loaded `acpi_call` and returned `0/5` without a password prompt. |
 | Invalid level (`set 6`) | Rejected; the light level stayed at `0/5`. |
-| Actual reboot | Not tested yet. The module-on-demand check covers the main software step needed after reboot. |
+| Actual reboot | User confirmed the keyboard backlight controls still work after reboot. |
 
 The physical Fn/backlight key remains a separate key-event issue. The script itself is working and can be called from Hyprland with another shortcut.

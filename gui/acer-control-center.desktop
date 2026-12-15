@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Acer Control Center
+Comment=Keyboard light and fan controls
+Exec=/usr/local/bin/acer-control-center
+Icon=preferences-system
+Terminal=false
+Categories=Settings;
